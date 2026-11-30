@@ -21,6 +21,17 @@ export const ALL = '*';
 
 const NAME_RUNE = /[\p{L}\p{Nd}_-]/u;
 
+// Strips matched fenced code blocks (```...```) and matched single-line inline
+// code spans (`...`) before mention scanning so instructional examples like
+// "`@verifier [done]`" inside briefs or code snippets never trigger wakeups.
+function stripCodeForMentions(text) {
+  const s = String(text || '');
+  if (!s.includes('`')) return s;
+  return s
+    .replace(/```[\s\S]*?```/g, ' ')
+    .replace(/`[^`\n]+`/g, ' ');
+}
+
 function namedToken(lowerText, lowerName) {
   if (!lowerName) return false;
   for (let i = lowerText.indexOf('@'); i >= 0; i = lowerText.indexOf('@', i + 1)) {
@@ -46,7 +57,7 @@ function named(lowerText, lowerName) {
 
 // {mentions: the names text calls on by name or copy prefix, all: @all}.
 export function mentionsOf(text, names) {
-  const lower = String(text || '').toLowerCase();
+  const lower = stripCodeForMentions(text).toLowerCase();
   return {
     mentions: names.filter((n) => named(lower, String(n).toLowerCase())),
     all: named(lower, 'all'),
@@ -55,7 +66,7 @@ export function mentionsOf(text, names) {
 
 // board.Mentions: whether text calls on name (by name, copy prefix or @all).
 export function mentions(text, name) {
-  const lower = String(text || '').toLowerCase();
+  const lower = stripCodeForMentions(text).toLowerCase();
   return named(lower, String(name || '').toLowerCase()) || named(lower, 'all');
 }
 
@@ -122,7 +133,7 @@ const RESERVED = new Set(['main', 'all', 'here']);
 // board.ChannelMentions: the channels text addresses with "@#name", in order
 // of first appearance and lowercased, "main" included.
 export function channelMentions(text) {
-  const lower = String(text || '').toLowerCase();
+  const lower = stripCodeForMentions(text).toLowerCase();
   const out = [];
   for (let i = lower.indexOf('@#'); i >= 0; i = lower.indexOf('@#', i + 1)) {
     if (i > 0 && NAME_RUNE.test([...lower.slice(Math.max(0, i - 2), i)].pop())) continue;

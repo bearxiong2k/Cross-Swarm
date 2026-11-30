@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs';
 import {
   addMembers,
   channelOp,
+  closeSwarm,
   getStatus,
   initSwarm,
   joinMember,
@@ -88,6 +89,55 @@ function killPidGroup(pid) {
   }
 }
 
+const GLOBAL_FLAGS = new Set(['swarm', 'agent', 'json', 'help']);
+const COMMAND_FLAGS = {
+  init: new Set(['title', 'repo']),
+  title: new Set(['title']),
+  add: new Set([
+    'name',
+    'engine',
+    'model',
+    'brief',
+    'brief-file',
+    'channels',
+    'task',
+    'tasks',
+    'n',
+    'workspace',
+    'sandbox',
+    'config',
+    'repo',
+  ]),
+  join: new Set(['name', 'conv', 'model']),
+  post: new Set(['text', 'text-file', 'channel']),
+  read: new Set(['since', 'channel', 'no-cursor', 'unread', 'limit', 'seq']),
+  wait: new Set(['since', 'all', 'timeout']),
+  status: new Set([]),
+  kill: new Set(['name', 'keep-workspace']),
+  close: new Set(['text', 'text-file', 'summary']),
+  channel: new Set(['op', 'channel', 'name', 'topic']),
+  board: new Set([]),
+};
+
+function validateFlags(cmd, flags) {
+  const allowed = COMMAND_FLAGS[cmd];
+  if (!allowed) return;
+  for (const key of Object.keys(flags)) {
+    if (!GLOBAL_FLAGS.has(key) && !allowed.has(key)) {
+      throw new Error(`Unknown flag "--${key}" for "xswarm ${cmd}". Run "xswarm --help".`);
+    }
+  }
+}
+
+function parseOptionalNonNegInt(raw, flagName) {
+  if (raw === undefined) return 0;
+  const n = Number(raw);
+  if (!Number.isInteger(n) || n < 0) {
+    throw new Error(`Invalid value for --${flagName}: ${JSON.stringify(raw)} (expected non-negative integer).`);
+  }
+  return n;
+}
+
 function printHelp() {
   console.log(`xswarm — Cross-Swarm CLI (Antigravity + Codex shared board)
 
@@ -100,10 +150,11 @@ Usage:
              --brief "<brief>" | --brief-file <path> | --brief -
   xswarm join --swarm <id> --name <name> [--conv <uuid>] [--model <m>]
   xswarm post [--channel <ch>] "<text>" | --text-file <path> | -
-  xswarm read [--since <N>] [--channel <ch>|*] [--no-cursor] [--json]
+  xswarm read [--since <N>] [--seq <N>] [--limit <N>] [--channel <ch>|*] [--no-cursor] [--unread] [--json]
   xswarm wait [--since <N>] [--all] [--timeout <sec>] [--json]
   xswarm status [--json]
   xswarm kill <name> [--keep-workspace]
+  xswarm close ["<summary>" | --text-file <path> | -]
   xswarm channel <create|subscribe|unsubscribe|list|archive> ...
   xswarm board
 
@@ -123,6 +174,10 @@ async function main() {
     printHelp();
     return;
   }
+  if (!COMMAND_FLAGS[cmd]) {
+    throw new Error(`Unknown subcommand "${cmd}". Run "xswarm --help".`);
+  }
+  validateFlags(cmd, flags);
 
   const baseCtx = { swarmId: flags.swarm, agent: flags.agent };
 
@@ -189,7 +244,7 @@ async function main() {
       codexConfig,
     });
 
-    if (engine === 'codex') {
+    if (engine === 'codex' && process.env.XSWARM_DEFER_WAKE !== '1') {
       const names = res.added.map((a) => a.name);
       wakeCodexWorkers(ctx.swarmDir, ctx.swarmId, names, ctx.appData);
     }
@@ -229,19 +284,26 @@ async function main() {
       text,
       channel: flags.channel || '',
     });
-    if (res.codexToWake.length > 0) {
+    const deferWake = process.env.XSWARM_DEFER_WAKE === '1';
+    if (res.codexToWake.length > 0 && !deferWake) {
       wakeCodexWorkers(ctx.swarmDir, ctx.swarmId, res.codexToWake, ctx.appData);
     }
-    if (flags.json) return printJson(res);
+    if (flags.json) {
+      return printJson({ ...res, ...(deferWake && res.codexToWake.length ? { wake_deferred: true } : {}) });
+    }
     const ch = res.message.channel ? ` [#${res.message.channel}]` : '';
-    const woke = res.codexToWake.length ? ` (woke codex: ${res.codexToWake.map((n) => `@${n}`).join(', ')})` : '';
+    const woke = res.codexToWake.length
+      ? ` (${deferWake ? 'queued wake for' : 'woke'} codex: ${res.codexToWake.map((n) => `@${n}`).join(', ')})`
+      : '';
     console.log(`Posted #${res.message.seq}${ch} as @${ctx.agent}${woke}`);
     return;
   }
 
   if (cmd === 'read') {
     const ctx = resolveCallerContext({ ...baseCtx, allowCreate: false });
-    let since = flags.since !== undefined ? Number(flags.since) : 0;
+    const seq = parseOptionalNonNegInt(flags.seq, 'seq');
+    const limit = parseOptionalNonNegInt(flags.limit, 'limit');
+    let since = flags.since !== undefined ? parseOptionalNonNegInt(flags.since, 'since') : 0;
     if (flags.unread) {
       const st = getStatus(ctx.swarmDir);
       const me = st.members.find((m) => m.name === ctx.agent);
@@ -249,12 +311,15 @@ async function main() {
     }
     const res = readBoard(ctx.swarmDir, {
       agent: ctx.agent,
-      since: Number.isFinite(since) ? since : 0,
+      since,
       channel: flags.channel || '',
+      seq,
+      limit,
       updateCursor: !flags['no-cursor'],
     });
     if (flags.json) return printJson(res);
-    console.log(`Board head: #${res.head} (${res.messages.length} message(s))`);
+    const truncNote = res.truncated ? ', truncated by --limit' : '';
+    console.log(`Board head: #${res.head} (${res.messages.length} message(s)${truncNote})`);
     if (res.messages.length) {
       console.log('');
       console.log(formatMessagesForAgent(res.messages));
@@ -266,7 +331,7 @@ async function main() {
     const ctx = resolveCallerContext({ ...baseCtx, allowCreate: false });
     let since;
     if (flags.since !== undefined) {
-      since = Number(flags.since);
+      since = parseOptionalNonNegInt(flags.since, 'since');
     } else {
       const st = getStatus(ctx.swarmDir);
       const me = st.members.find((m) => m.name === ctx.agent);
@@ -280,7 +345,13 @@ async function main() {
       timeoutMs: Number.isFinite(timeoutMs) ? timeoutMs : 0,
     });
     if (flags.json) return printJson(res);
-    console.log(`Wake reason: ${res.reason} (head=#${res.head})`);
+    const hint =
+      res.reason === 'closed'
+        ? ' — swarm is complete; do NOT call xswarm wait again.'
+        : res.reason === 'killed'
+          ? ' — you have been removed from the swarm; do NOT call xswarm wait again.'
+          : '';
+    console.log(`Wake reason: ${res.reason} (head=#${res.head})${hint}`);
     if (res.messages.length) {
       console.log('');
       console.log(formatMessagesForAgent(res.messages));
@@ -292,7 +363,7 @@ async function main() {
     const ctx = resolveCallerContext({ ...baseCtx, allowCreate: false });
     const res = getStatus(ctx.swarmDir);
     if (flags.json) return printJson({ swarm_id: ctx.swarmId, ...res });
-    console.log(`Swarm: ${res.title || ctx.swarmId} (id=${ctx.swarmId}, head=#${res.head})`);
+    console.log(`Swarm: ${res.title || ctx.swarmId}${res.closed ? ' [closed]' : ''} (id=${ctx.swarmId}, head=#${res.head})`);
     if (res.channels.length) {
       console.log(
         `Channels: ${res.channels.map((c) => `#${c.name}${c.archived ? ' (archived)' : ''}`).join(', ')}`
@@ -305,6 +376,29 @@ async function main() {
       const sid = m.codex_session_id ? ` codex=${m.codex_session_id}` : '';
       console.log(
         `  @${m.name} [${m.engine}] state=${m.state} model=${m.model || '-'} unread=${m.unread} posts=${m.posts}${ch}${ws}${cid}${sid}`
+      );
+    }
+    console.log(`open_board: ${res.open_board}`);
+    return;
+  }
+
+  if (cmd === 'close') {
+    const ctx = resolveCallerContext({ ...baseCtx, allowCreate: false });
+    const raw = flags.summary !== undefined ? flags.summary : flags.text !== undefined ? flags.text : pos.join(' ');
+    const summary = readTextValue(raw, flags['text-file']);
+    const res = closeSwarm(ctx.swarmDir, { agent: ctx.agent, summary });
+    for (const w of res.codexWorkers) {
+      if (w.codex_pid) killPidGroup(w.codex_pid);
+    }
+    if (flags.json) return printJson({ swarm_id: ctx.swarmId, ...res });
+    const postNote = res.message ? ` (posted #${res.message.seq})` : '';
+    console.log(`Swarm closed${postNote}; head=#${res.head}`);
+    const agyConvs = res.antigravityWorkers.filter((w) => w.conversation_id);
+    if (agyConvs.length) {
+      console.log(
+        `Antigravity subagents (kill via manage_subagents if still active): ${agyConvs
+          .map((w) => `@${w.name}=${w.conversation_id}`)
+          .join(', ')}`
       );
     }
     console.log(`open_board: ${res.open_board}`);

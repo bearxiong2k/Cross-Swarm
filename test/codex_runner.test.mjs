@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import {
+  appendFileSync,
   chmodSync,
   existsSync,
   mkdirSync,
@@ -14,7 +15,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { XSWARM_BIN } from '../lib/paths.mjs';
 import { readMessages, readRoster } from '../lib/board.mjs';
-import { summarizeCodexLines } from '../lib/codex_events.mjs';
+import { summarizeCodexLines, summarizeCodexTranscript } from '../lib/codex_events.mjs';
 
 function waitUntil(predicate, timeoutMs = 8000, intervalMs = 50) {
   return new Promise((resolve, reject) => {
@@ -64,6 +65,31 @@ console.log(JSON.stringify({ type: 'item.completed', item: { id: 'cmd_1', type: 
 if (prompt.includes('TRIGGER_FAIL')) {
   console.log(JSON.stringify({ type: 'turn.failed', error: { message: '429 rate limit exceeded' } }));
   process.exit(1);
+}
+
+if (prompt.includes('DIRECT_PEER_HANDOFF')) {
+  const out = execFileSync('xswarm', ['post', '@reviewer [done] direct sandboxed handoff'], { encoding: 'utf-8' });
+  if (logTrace) {
+    appendFileSync(logTrace, JSON.stringify({ agent, directPostOut: out.trim(), deferWake: process.env.XSWARM_DEFER_WAKE || '' }) + '\\n');
+  }
+  const text = '@reviewer [done] handed off via xswarm post';
+  console.log(JSON.stringify({ type: 'item.completed', item: { id: 'msg_1', type: 'agent_message', text } }));
+  if (outFile) writeFileSync(outFile, text, 'utf-8');
+  console.log(JSON.stringify({ type: 'turn.completed' }));
+  process.exit(0);
+}
+
+if (prompt.includes('INTERIM_THEN_AUTO_DONE')) {
+  execFileSync('xswarm', ['post', '@coordinator interim status update without done'], { stdio: 'inherit' });
+  const text = '@coordinator [done] final report relying on auto-post';
+  console.log(JSON.stringify({ type: 'item.completed', item: { id: 'msg_1', type: 'agent_message', text } }));
+  if (outFile) writeFileSync(outFile, text, 'utf-8');
+  console.log(JSON.stringify({ type: 'turn.completed' }));
+  process.exit(0);
+}
+
+if (prompt.includes('VERY_SLOW_KILL')) {
+  await new Promise((r) => setTimeout(r, 15000));
 }
 
 if (prompt.includes('USE_DIRECT_POST')) {
@@ -258,6 +284,150 @@ test('end-to-end Codex worker: exec -> auto-post -> resume -> direct xswarm post
     });
     execFileSync(XSWARM_BIN, ['kill', 'slow'], { cwd: repo, env, encoding: 'utf-8' });
     assert.equal(existsSync(clonePath), false, 'isolated clone removed on kill');
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('unsandboxed parent runner relays direct Codex->Codex xswarm post wakeups, preserves interim+auto-done, and cleans up on SIGTERM', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'xswarm-codex-relay-'));
+  const repo = initTempGitRepo(root);
+  const mockCodex = createMockCodex(root);
+  const traceFile = join(root, 'trace.jsonl');
+  const dataDir = join(root, 'swarms');
+  const swarmId = '99999999-9999-9999-9999-999999999999';
+  const swarmDir = join(dataDir, swarmId);
+  const env = {
+    ...process.env,
+    ANTIGRAVITY_CONVERSATION_ID: swarmId,
+    XSWARM_APP_DATA_DIR: root,
+    XSWARM_DATA_DIR: dataDir,
+    XSWARM_CODEX_BIN: mockCodex,
+    MOCK_CODEX_TRACE: traceFile,
+  };
+
+  try {
+    // 1. Add read-only reviewer and writable coder; wait until both finish Turn 1.
+    execFileSync(
+      XSWARM_BIN,
+      ['add', '--engine', 'codex', '--name', 'reviewer', '--sandbox', 'read-only', '--brief', 'Stand by for review'],
+      { cwd: repo, env, encoding: 'utf-8' }
+    );
+    execFileSync(
+      XSWARM_BIN,
+      ['add', '--engine', 'codex', '--name', 'coder', '--brief', 'Initial setup'],
+      { cwd: repo, env, encoding: 'utf-8' }
+    );
+    await waitUntil(() => {
+      const r = readRoster(swarmDir);
+      return r?.members?.reviewer?.wake_mode === 'mentions' && r?.members?.coder?.wake_mode === 'mentions';
+    });
+
+    // Verify read-only prompt instructs auto-post and lock-free read.
+    const traces1 = readFileSync(traceFile, 'utf-8').trim().split('\n').map((l) => JSON.parse(l));
+    const revTrace = traces1.find((t) => t.agent === 'reviewer');
+    assert.match(revTrace.prompt, /read-only/i);
+
+    // 2. Direct sandboxed `xswarm post "@reviewer [done] ..."` from coder:
+    //    inside coder, XSWARM_DEFER_WAKE=1 defers child spawn, while the unsandboxed
+    //    parent runner relays the wakeup and resumes @reviewer!
+    execFileSync(XSWARM_BIN, ['post', '@coder DIRECT_PEER_HANDOFF'], { cwd: repo, env, encoding: 'utf-8' });
+    await waitUntil(() => {
+      const msgs = readMessages(swarmDir);
+      return (
+        msgs.some((m) => m.agent === 'coder' && m.text.includes('direct sandboxed handoff')) &&
+        msgs.some((m) => m.agent === 'reviewer' && m.text.includes('resumed turn ok for reviewer'))
+      );
+    });
+    const traces2 = readFileSync(traceFile, 'utf-8').trim().split('\n').map((l) => JSON.parse(l));
+    const deferEntry = traces2.find((t) => t.directPostOut);
+    assert.equal(deferEntry.deferWake, '1');
+    assert.match(deferEntry.directPostOut, /queued wake for codex: @reviewer/);
+    // Ensure coder did NOT double-post its closing agent_message since its direct post already had [done].
+    const handoffPosts = readMessages(swarmDir).filter(
+      (m) => m.agent === 'coder' && m.text.includes('handed off via xswarm post')
+    );
+    assert.equal(handoffPosts.length, 0);
+
+    // 3. Interim non-[done] direct post followed by final [done] agent_message auto-posts the final reply.
+    execFileSync(XSWARM_BIN, ['post', '@coder INTERIM_THEN_AUTO_DONE'], { cwd: repo, env, encoding: 'utf-8' });
+    await waitUntil(() => {
+      const msgs = readMessages(swarmDir);
+      return (
+        msgs.some((m) => m.agent === 'coder' && m.text.includes('interim status update without done')) &&
+        msgs.some((m) => m.agent === 'coder' && m.text.includes('final report relying on auto-post'))
+      );
+    });
+
+    // 4. Killing a running Codex worker via `xswarm kill` cleans up its lock via SIGTERM handler.
+    execFileSync(
+      XSWARM_BIN,
+      ['add', '--engine', 'codex', '--name', 'longrun', '--brief', 'VERY_SLOW_KILL'],
+      { cwd: repo, env, encoding: 'utf-8' }
+    );
+    await waitUntil(() => Number(readRoster(swarmDir)?.members?.longrun?.codex_pid) > 0);
+    execFileSync(XSWARM_BIN, ['kill', 'longrun'], { cwd: repo, env, encoding: 'utf-8' });
+    await waitUntil(() => !existsSync(join(swarmDir, 'codex', 'longrun.lock')));
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('summarizeCodexTranscript folds large (>256 KB, >1200 lines) logs incrementally and handles truncation', () => {
+  const root = mkdtempSync(join(tmpdir(), 'xswarm-codex-events-'));
+  const logPath = join(root, 'worker.jsonl');
+  try {
+    const lines = [
+      JSON.stringify({ type: 'thread.started', thread_id: 'tid-big' }),
+      JSON.stringify({ type: 'turn.started' }),
+    ];
+    const pad = 'x'.repeat(300);
+    for (let i = 0; i < 1250; i++) {
+      lines.push(
+        JSON.stringify({
+          type: 'item.completed',
+          item: { id: `c_${i}`, type: 'command_execution', command: `echo ${i} ${pad}`, exit_code: 0 },
+        })
+      );
+    }
+    writeFileSync(logPath, lines.join('\n') + '\n', 'utf-8');
+
+    const first = summarizeCodexTranscript(logPath);
+    assert.equal(first.summary.steps, 1250);
+    assert.equal(first.summary.idle, false);
+    assert.equal(first.summary.threadId, 'tid-big');
+
+    // Append a partial (un-newlined) agent_message, then complete it + turn.completed.
+    const msgLine = JSON.stringify({
+      type: 'item.completed',
+      item: { id: 'm_final', type: 'agent_message', text: '@coordinator [done] all good' },
+    });
+    appendFileSync(logPath, msgLine, 'utf-8');
+    const partial = summarizeCodexTranscript(logPath);
+    assert.equal(partial.summary.steps, 1251);
+    assert.equal(partial.summary.lastAgentMessage, '@coordinator [done] all good');
+
+    const doneLine = JSON.stringify({ type: 'turn.completed' });
+    appendFileSync(logPath, '\n' + doneLine + '\n', 'utf-8');
+    const completed = summarizeCodexTranscript(logPath);
+    const fullLines = readFileSync(logPath, 'utf-8').trim().split('\n');
+    const expected = summarizeCodexLines(fullLines, fullLines.length, completed.summary.mtime);
+    assert.deepEqual(completed.summary, expected);
+    assert.equal(completed.summary.steps, 1251);
+    assert.equal(completed.summary.idle, true);
+    assert.equal(completed.summary.replied, true);
+
+    // Truncate/rewrite file and verify cache resets cleanly.
+    const freshLines = [
+      JSON.stringify({ type: 'thread.started', thread_id: 'tid-reset' }),
+      JSON.stringify({ type: 'turn.started' }),
+      JSON.stringify({ type: 'turn.failed', error: { message: 'quota exceeded' } }),
+    ];
+    writeFileSync(logPath, freshLines.join('\n') + '\n', 'utf-8');
+    const reset = summarizeCodexTranscript(logPath);
+    assert.equal(reset.summary.steps, 0);
+    assert.equal(reset.summary.threadId, 'tid-reset');
+    assert.equal(reset.summary.last.type, 'ERROR_MESSAGE');
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

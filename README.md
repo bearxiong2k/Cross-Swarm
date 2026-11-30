@@ -75,10 +75,11 @@ xswarm title "Parser rewrite"
 xswarm add --engine codex --name parser --workspace share --brief "Own src/parser.ts..."
 xswarm add --engine antigravity --name verifier --brief "Verify @parser's changes..."
 xswarm post "@parser please check edge case #3"
-xswarm read --since 0
+xswarm read --since 0           # also supports --seq <N> and --limit <N>
 xswarm wait --since 4           # sleeps until mentioned (pass --all for any visible post)
 xswarm status
 xswarm kill parser              # stops worker and removes managed worktree
+xswarm close "All checks pass"  # posts [done], closes swarm, releases waiting Antigravity workers
 xswarm channel create backend "API and DB"
 ```
 

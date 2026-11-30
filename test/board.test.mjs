@@ -1,12 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { chmodSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
   addMembers,
   channelOp,
+  closeSwarm,
   getStatus,
   initSwarm,
   joinMember,
@@ -14,7 +15,9 @@ import {
   postMessage,
   readBoard,
   setTitle,
+  updateMemberFields,
 } from '../lib/board.mjs';
+import { channelMentions, mentions, mentionsOf } from '../sidecars/cross_swarm_board/channels.mjs';
 import { XSWARM_BIN } from '../lib/paths.mjs';
 import { waitForBoard } from '../lib/waiter.mjs';
 
@@ -221,7 +224,178 @@ test('CLI auto-resolves coordinator and joined Antigravity worker by ANTIGRAVITY
     );
     assert.equal(readOut.messages.length, 2);
     assert.equal(readOut.messages[1].agent, 'verifier');
+
+    // --limit and --seq work and unknown flags fail fast.
+    const limOut = JSON.parse(
+      execFileSync(XSWARM_BIN, ['read', '--since', '0', '--limit', '1', '--json'], {
+        env: { ...baseEnv, ANTIGRAVITY_CONVERSATION_ID: coordConv },
+        encoding: 'utf-8',
+      })
+    );
+    assert.equal(limOut.messages.length, 1);
+    assert.equal(limOut.truncated, true);
+    assert.equal(limOut.messages[0].seq, 1);
+
+    const seqOut = JSON.parse(
+      execFileSync(XSWARM_BIN, ['read', '--seq', '2', '--json'], {
+        env: { ...baseEnv, ANTIGRAVITY_CONVERSATION_ID: coordConv },
+        encoding: 'utf-8',
+      })
+    );
+    assert.equal(seqOut.messages.length, 1);
+    assert.equal(seqOut.messages[0].seq, 2);
+
+    assert.throws(() =>
+      execFileSync(XSWARM_BIN, ['read', '--unknown-flag', '1'], {
+        env: { ...baseEnv, ANTIGRAVITY_CONVERSATION_ID: coordConv },
+        encoding: 'utf-8',
+        stdio: ['ignore', 'pipe', 'pipe'],
+      })
+    );
+
+    // `xswarm close` posts [done], marks swarm closed, and reports Antigravity worker conv IDs.
+    const closeOut = JSON.parse(
+      execFileSync(XSWARM_BIN, ['close', 'All checks verified', '--json'], {
+        env: { ...baseEnv, ANTIGRAVITY_CONVERSATION_ID: coordConv },
+        encoding: 'utf-8',
+      })
+    );
+    assert.equal(closeOut.closed, true);
+    assert.match(closeOut.message.text, /^\[done\] All checks verified$/);
+    assert.equal(closeOut.antigravityWorkers.length, 1);
+    assert.equal(closeOut.antigravityWorkers[0].conversation_id, workerConv);
   } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('mentions inside inline backticks and fenced code blocks do not trigger wakeups', () => {
+  const brief =
+    'Report findings to (`@sys-sensitivity`, `@artwork-tables`, or `@manuscript-polish`).\n' +
+    '```bash\nxswarm post "@verifier @all @#backend"\n```\n' +
+    'Actual addressee: @verifier';
+  assert.equal(mentions(brief, 'manuscript-polish'), false);
+  assert.equal(mentions(brief, 'sys-sensitivity'), false);
+  assert.equal(mentions(brief, 'all'), false);
+  assert.equal(mentions(brief, 'verifier'), true);
+  assert.deepEqual(
+    mentionsOf(brief, ['verifier', 'manuscript-polish', 'sys-sensitivity']),
+    { mentions: ['verifier'], all: false }
+  );
+  assert.deepEqual(channelMentions(brief), []);
+
+  // Unmatched lone backtick does not swallow a real mention.
+  assert.equal(mentions("don`t forget @alice and @#parser", 'alice'), true);
+  assert.deepEqual(channelMentions("don`t forget @alice and @#parser"), ['parser']);
+});
+
+test('waitForBoard exits with reason=closed on coordinator [done] post or closeSwarm and tracks wait_pid', async () => {
+  const { root, swarmDir } = makeTempEnv();
+  try {
+    initSwarm(swarmDir, { swarmId: '11111111-1111-1111-1111-111111111111', repoRoot: root });
+    addMembers(swarmDir, {
+      swarmId: '11111111-1111-1111-1111-111111111111',
+      repoRoot: root,
+      name: 'writer',
+      engine: 'antigravity',
+      brief: 'Polish manuscript',
+    });
+    const st0 = getStatus(swarmDir);
+
+    // 1. Coordinator posts `[done] ...` with no `@` -> worker waiter exits cleanly with reason='closed'.
+    const wait1 = waitForBoard(swarmDir, {
+      agent: 'writer',
+      since: st0.head,
+      mentionsOnly: true,
+      timeoutMs: 4000,
+    });
+    setTimeout(() => {
+      postMessage(swarmDir, { agent: 'coordinator', text: '[done] Steps 1 and 2 verified.' });
+    }, 60);
+    const res1 = await wait1;
+    assert.equal(res1.reason, 'closed');
+    assert.equal(res1.messages.length, 1);
+    assert.match(res1.messages[0].text, /^\[done\]/);
+
+    // 2. Explicit `closeSwarm` also releases a waiting worker, and a subsequent post reopens it.
+    const st1 = getStatus(swarmDir);
+    const wait2 = waitForBoard(swarmDir, {
+      agent: 'writer',
+      since: st1.head,
+      mentionsOnly: true,
+      timeoutMs: 4000,
+    });
+    setTimeout(() => {
+      closeSwarm(swarmDir, { agent: 'coordinator', summary: 'Final wrap-up' });
+    }, 60);
+    const res2 = await wait2;
+    assert.equal(res2.reason, 'closed');
+    assert.equal(getStatus(swarmDir).closed, true);
+
+    postMessage(swarmDir, { agent: 'coordinator', text: '@writer follow-up pass' });
+    assert.equal(getStatus(swarmDir).closed, false);
+
+    // 3. Stale dead wait_pid shows state='stopped' in getStatus.
+    updateMemberFields(swarmDir, 'writer', (m) => {
+      m.wake_mode = 'mentions';
+      m.wait_pid = 99999999;
+    });
+    const stDead = getStatus(swarmDir);
+    assert.equal(stDead.members.find((m) => m.name === 'writer').state, 'stopped');
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('readBoard succeeds on read-only swarm directory and isolates channel/seq/limit cursors', () => {
+  const { root, swarmDir } = makeTempEnv();
+  try {
+    initSwarm(swarmDir, { swarmId: '11111111-1111-1111-1111-111111111111', repoRoot: root });
+    channelOp(swarmDir, { agent: 'coordinator', op: 'create', channel: 'backend', topic: 'API' });
+    addMembers(swarmDir, {
+      swarmId: '11111111-1111-1111-1111-111111111111',
+      repoRoot: root,
+      name: 'reader',
+      engine: 'codex',
+      channels: ['backend'],
+      brief: 'Watch backend',
+    });
+    postMessage(swarmDir, { agent: 'coordinator', channel: 'main', text: '@reader urgent main post' });
+    postMessage(swarmDir, { agent: 'coordinator', channel: 'backend', text: 'backend update' });
+
+    const beforeCursor = getStatus(swarmDir).members.find((m) => m.name === 'reader').last_read_seq;
+
+    // Reading a specific channel or specific --seq must NOT advance global last_read_seq.
+    const chRead = readBoard(swarmDir, { agent: 'reader', since: 0, channel: 'backend' });
+    assert.ok(chRead.messages.some((m) => m.text === 'backend update'));
+    assert.equal(getStatus(swarmDir).members.find((m) => m.name === 'reader').last_read_seq, beforeCursor);
+
+    const seqRead = readBoard(swarmDir, { agent: 'reader', seq: 3 });
+    assert.equal(seqRead.messages.length, 1);
+    assert.equal(getStatus(swarmDir).members.find((m) => m.name === 'reader').last_read_seq, beforeCursor);
+
+    // Truncated --limit advances cursor only to the last returned seq, not global head.
+    const limRead = readBoard(swarmDir, { agent: 'reader', since: beforeCursor, limit: 1 });
+    assert.equal(limRead.truncated, true);
+    assert.equal(limRead.messages.length, 1);
+    assert.equal(
+      getStatus(swarmDir).members.find((m) => m.name === 'reader').last_read_seq,
+      limRead.messages[0].seq
+    );
+
+    // Read-only swarm directory (simulating `codex --sandbox read-only`): both --no-cursor and default read succeed.
+    chmodSync(swarmDir, 0o555);
+    const roNoCursor = readBoard(swarmDir, { agent: 'reader', since: 0, updateCursor: false });
+    assert.ok(roNoCursor.messages.length >= 2);
+    const roDefault = readBoard(swarmDir, { agent: 'reader', since: 0, updateCursor: true });
+    assert.ok(roDefault.messages.length >= 2);
+    if (process.getuid?.() !== 0) {
+      assert.equal(roDefault.cursor_updated, false);
+    }
+  } finally {
+    try {
+      chmodSync(swarmDir, 0o755);
+    } catch {}
     rmSync(root, { recursive: true, force: true });
   }
 });

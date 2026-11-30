@@ -336,6 +336,12 @@ function statusOf(m, tr) {
   if (m.engine === 'codex') {
     return isProcessAlive(m.codex_pid) ? 'working' : 'waiting';
   }
+  const waitPid = Number(m.wait_pid) || 0;
+  if (waitPid > 0) {
+    if (isProcessAlive(waitPid)) return 'waiting';
+    if (typeof tr?.idle === 'boolean') return tr.idle ? 'waiting' : 'working';
+    return 'stopped';
+  }
   if (m.wake_mode === 'mentions' || m.wake_mode === 'anything') return 'waiting';
   if (typeof tr?.idle === 'boolean') return tr.idle ? 'waiting' : 'working';
   return 'working';
@@ -519,7 +525,10 @@ function buildSnapshot(appData, id, dir) {
     .map((n) => {
       const f = failures.get(n);
       const mt = transcripts.get(n).summary?.mtime || 0;
-      const pidAlive = roster.members[n]?.engine === 'codex' ? (isProcessAlive(roster.members[n].codex_pid) ? '1' : '0') : '';
+      const m = roster.members[n];
+      const pidAlive = m?.engine === 'codex'
+        ? (isProcessAlive(m.codex_pid) ? '1' : '0')
+        : (Number(m?.wait_pid) > 0 ? (isProcessAlive(Number(m.wait_pid)) ? 'w1' : 'w0') : '');
       return `${f ? f.kind : ''}${mt && now - mt > STUCK_MS ? 's' : ''}${pidAlive}`;
     })
     .join(',');

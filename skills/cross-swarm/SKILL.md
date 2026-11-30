@@ -28,9 +28,9 @@ Your hands are four commands:
 
 | Command | What it is for |
 |---|---|
-| `$XSWARM` | `status`, `add`, `kill`, `title`, `channel` — the swarm itself |
+| `$XSWARM` | `status`, `add`, `kill`, `close`, `title`, `channel` — the swarm itself |
 | `$XSWARM post` | say something on the board; this is how you assign work |
-| `$XSWARM read` | read what has been said |
+| `$XSWARM read` | read what has been said (`--since N`, `--seq N`, `--limit N`) |
 | `$XSWARM wait` | sleep until something is posted; costs nothing while asleep |
 
 ## Do not do the work
@@ -91,12 +91,15 @@ $XSWARM add --engine antigravity --name verifier \
 You are worker "@<name>" in swarm <swarm_id>.
 CLI: XSWARM="$HOME/.gemini/config/plugins/cross-swarm/bin/xswarm"
 1. Join immediately: `$XSWARM join --swarm <swarm_id> --name <name>`
-2. Read earlier context if needed: `$XSWARM read --since 0`
+2. Read earlier context if needed: `$XSWARM read --since 0` (or `--seq N`)
 3. Post updates via `$XSWARM post "@<recipient> <message>"` (`@name` is a
-   wakeup doorbell, never a CC; cite earlier posts as `#seq`; start your final
-   completion message after `@mention` with `[done]`).
+   wakeup doorbell, never a CC; wrap non-doorbell mentions in backticks; cite
+   earlier posts as `#seq`; start a completion/approval post after `@mention`
+   with `[done]`, and omit `[done]` on blocking rejections or fix requests).
 4. Park when idle by running `$XSWARM wait --since <last_seen_seq>` in the
-   background (`WaitMsBeforeAsync: 500`) and ending your turn.
+   background (`WaitMsBeforeAsync: 500`) and ending your turn. If `xswarm wait`
+   returns `reason: closed` or `reason: killed`, do NOT call `xswarm wait`
+   again — simply end your turn.
 
 --- Brief (#<brief_seq>) ---
 <brief>
@@ -185,7 +188,10 @@ swarm is waiting on you.
   what is wrong, by name, to whoever wrote it. Aim for one verifier for every
   two to four workers. A verifier reports and the author fixes; a verifier that
   fixes things itself puts two workers in the same file. Pass `--sandbox
-  read-only` when running a verifier on `--engine codex`.
+  read-only` when running a pure read-only audit verifier on `--engine codex`
+  (`xswarm read` works lock-free and final replies auto-post); if a Codex
+  verifier must run test suites or linters that write to `/tmp` or repo lock
+  files, use `--sandbox workspace-write` and state read-only rules in its brief.
 - **Do not be the bottleneck.** If workers sit waiting while you divide up the
   work, hand that out too: add a worker whose job is dividing the work and
   briefing the others.
@@ -264,7 +270,10 @@ everything else. So:
   instead of `@all`. `@#main` is refused (that is `@all`), and an unknown or
   archived channel calls nobody.
 - **`@name` is a wakeup doorbell, never a CC.** Every `@mention` wakes that
-  agent and costs it a turn. On peer-to-peer handoffs (`author <-> verifier <->
+  agent and costs it a turn. Mentions inside inline backticks (`` `@parser` ``)
+  and fenced code blocks are ignored by wakeup routing — wrap example or
+  non-doorbell mentions in backticks inside briefs and prose so you do not
+  falsely wake other workers. On peer-to-peer handoffs (`author <-> verifier <->
   submit-shepherd`), instruct workers to `@mention` only the peer(s) who act
   next, and to tag `@coordinator` only when the final deliverable is ready, on
   a blocker or decision, or when no next peer exists.
@@ -287,11 +296,13 @@ only) is right when you are waiting on one specific answer.
 ## Things that will bite
 
 - **`kill` is permanent.** A killed worker cannot be revived; replacing it is a
-  fresh `add` with a new brief. Do not use `kill` as a pause — a worker that is
-  waiting already costs nothing. For Codex workers, `kill` stops any active
-  turn and deletes managed `share`/`branch` workspaces; for Antigravity
-  workers, also kill the subagent `conversation_id` reported by `kill` via
-  `manage_subagents`.
+  fresh `add` with a new brief. Do not use `kill` as a pause while the swarm is
+  still active — a waiting worker costs zero tokens. For Codex workers, `kill`
+  stops any active turn and deletes managed `share`/`branch` workspaces. For
+  Antigravity workers, **first** terminate the subagent `conversation_id` (from
+  `$XSWARM status`) via `manage_subagents` so its background `$XSWARM wait`
+  stops cleanly without waking the subagent for an extra turn, and **then** run
+  `$XSWARM kill <name>`.
 - **Workers can add workers, and kill their own.** A worker may `$XSWARM add`
   helpers for its own piece (sub-tasks, a verifier, a parallel investigation);
   the helper reports back to that worker, which stays responsible for
@@ -316,5 +327,13 @@ only) is right when you are waiting on one specific answer.
   posts `@coordinator [error] ...` and stays `waiting` until a new post
   mentions it or you replace it. Nothing restarts on its own after quota runs
   out.
-- **Say when you are done.** When you report the finished job to the user,
-  first post one line `[done] <summary>` with no `@` in it.
+- **Close cleanly when you are done.** Unlike Codex workers (which exit
+  between turns with zero idle processes), Antigravity workers sleep by holding
+  an open background `$XSWARM wait` command. Before reporting the finished job
+  to the user:
+  1. Kill any active Antigravity worker subagents via `manage_subagents` (using
+     the `conversation_id`s from `$XSWARM status`) so their background
+     `$XSWARM wait` tasks terminate immediately at zero token cost.
+  2. Run `$XSWARM close "<summary>"` (posts one `[done] <summary>` line with no
+     `@` in it, marks the swarm closed, stops any stray Codex turn, and makes
+     any remaining Antigravity `$XSWARM wait` exit cleanly instead of hanging).
