@@ -45,7 +45,7 @@ Cross-Swarm/
 Symlink (or copy) this repository into Antigravity's global plugins directory:
 
 ```bash
-ln -s /Users/xiongzijian/coding/Cross-Swarm ~/.gemini/config/plugins/cross-swarm
+ln -s ~/coding/Cross-Swarm ~/.gemini/config/plugins/cross-swarm
 ```
 
 ### 2. Optional: Enable the live Sidecar UI pane
