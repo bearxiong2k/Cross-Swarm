@@ -190,8 +190,8 @@ test('CLI auto-resolves coordinator and joined Antigravity worker by ANTIGRAVITY
   try {
     const addOut = JSON.parse(
       execFileSync(
-        process.execPath,
-        [XSWARM_BIN, 'add', '--engine', 'antigravity', '--name', 'verifier', '--brief', 'Check tests', '--json'],
+        XSWARM_BIN,
+        ['add', '--engine', 'antigravity', '--name', 'verifier', '--brief', 'Check tests', '--json'],
         { env: { ...baseEnv, ANTIGRAVITY_CONVERSATION_ID: coordConv }, encoding: 'utf-8' }
       )
     );
@@ -199,14 +199,14 @@ test('CLI auto-resolves coordinator and joined Antigravity worker by ANTIGRAVITY
 
     // Worker joins once with --swarm, then posts without passing --swarm or --agent.
     execFileSync(
-      process.execPath,
-      [XSWARM_BIN, 'join', '--swarm', coordConv, '--name', 'verifier'],
+      XSWARM_BIN,
+      ['join', '--swarm', coordConv, '--name', 'verifier'],
       { env: { ...baseEnv, ANTIGRAVITY_CONVERSATION_ID: workerConv }, encoding: 'utf-8' }
     );
     const postOut = JSON.parse(
       execFileSync(
-        process.execPath,
-        [XSWARM_BIN, 'post', '@coordinator [done] all tests pass', '--json'],
+        XSWARM_BIN,
+        ['post', '@coordinator [done] all tests pass', '--json'],
         { env: { ...baseEnv, ANTIGRAVITY_CONVERSATION_ID: workerConv }, encoding: 'utf-8' }
       )
     );
@@ -214,7 +214,7 @@ test('CLI auto-resolves coordinator and joined Antigravity worker by ANTIGRAVITY
 
     // Coordinator reads without passing --swarm or --agent.
     const readOut = JSON.parse(
-      execFileSync(process.execPath, [XSWARM_BIN, 'read', '--since', '0', '--json'], {
+      execFileSync(XSWARM_BIN, ['read', '--since', '0', '--json'], {
         env: { ...baseEnv, ANTIGRAVITY_CONVERSATION_ID: coordConv },
         encoding: 'utf-8',
       })

@@ -34,8 +34,8 @@ function waitUntil(predicate, timeoutMs = 8000, intervalMs = 50) {
 }
 
 function createMockCodex(dir) {
-  const binPath = join(dir, 'mock-codex');
-  const script = `#!/usr/bin/env node
+  const binPath = join(dir, 'mock-codex.mjs');
+  const script = `#!${process.execPath}
 import { readFileSync, writeFileSync, appendFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 
@@ -154,8 +154,8 @@ test('end-to-end Codex worker: exec -> auto-post -> resume -> direct xswarm post
     // 1. Add Codex worker in isolated git worktree (`share`).
     const added = JSON.parse(
       execFileSync(
-        process.execPath,
-        [XSWARM_BIN, 'add', '--engine', 'codex', '--name', 'coder', '--workspace', 'share', '--brief', 'Build feature', '--json'],
+        XSWARM_BIN,
+        ['add', '--engine', 'codex', '--name', 'coder', '--workspace', 'share', '--brief', 'Build feature', '--json'],
         { cwd: repo, env, encoding: 'utf-8' }
       )
     );
@@ -176,8 +176,8 @@ test('end-to-end Codex worker: exec -> auto-post -> resume -> direct xswarm post
 
     // 2. Wake coder again — should use `codex exec resume <thread_id>` and direct `xswarm post` without duplicating.
     execFileSync(
-      process.execPath,
-      [XSWARM_BIN, 'post', '@coder USE_DIRECT_POST please'],
+      XSWARM_BIN,
+      ['post', '@coder USE_DIRECT_POST please'],
       { cwd: repo, env, encoding: 'utf-8' }
     );
     await waitUntil(() => {
@@ -201,15 +201,15 @@ test('end-to-end Codex worker: exec -> auto-post -> resume -> direct xswarm post
 
     // 3. Peer-to-peer Codex-to-Codex handoff.
     execFileSync(
-      process.execPath,
-      [XSWARM_BIN, 'add', '--engine', 'codex', '--name', 'reviewer', '--sandbox', 'read-only', '--brief', 'Wait for coder'],
+      XSWARM_BIN,
+      ['add', '--engine', 'codex', '--name', 'reviewer', '--sandbox', 'read-only', '--brief', 'Wait for coder'],
       { cwd: repo, env, encoding: 'utf-8' }
     );
     await waitUntil(() => readRoster(swarmDir)?.members?.reviewer?.wake_mode === 'mentions');
 
     execFileSync(
-      process.execPath,
-      [XSWARM_BIN, 'post', '@coder HANDOFF_TO_REVIEWER'],
+      XSWARM_BIN,
+      ['post', '@coder HANDOFF_TO_REVIEWER'],
       { cwd: repo, env, encoding: 'utf-8' }
     );
     await waitUntil(() =>
@@ -218,8 +218,8 @@ test('end-to-end Codex worker: exec -> auto-post -> resume -> direct xswarm post
 
     // 4. Codex error surfaces cleanly to @coordinator.
     execFileSync(
-      process.execPath,
-      [XSWARM_BIN, 'post', '@coder TRIGGER_FAIL'],
+      XSWARM_BIN,
+      ['post', '@coder TRIGGER_FAIL'],
       { cwd: repo, env, encoding: 'utf-8' }
     );
     await waitUntil(() =>
@@ -227,14 +227,14 @@ test('end-to-end Codex worker: exec -> auto-post -> resume -> direct xswarm post
     );
 
     // 5. Killing Codex worker removes its managed git worktree.
-    execFileSync(process.execPath, [XSWARM_BIN, 'kill', 'coder'], { cwd: repo, env, encoding: 'utf-8' });
+    execFileSync(XSWARM_BIN, ['kill', 'coder'], { cwd: repo, env, encoding: 'utf-8' });
     assert.equal(existsSync(worktreePath), false, 'managed worktree removed on kill');
 
     // 6. Concurrent mid-turn wakeup + isolated `branch` clone cleanup.
     const slowAdded = JSON.parse(
       execFileSync(
-        process.execPath,
-        [XSWARM_BIN, 'add', '--engine', 'codex', '--name', 'slow', '--workspace', 'branch', '--brief', 'SLOW_TURN initial', '--json'],
+        XSWARM_BIN,
+        ['add', '--engine', 'codex', '--name', 'slow', '--workspace', 'branch', '--brief', 'SLOW_TURN initial', '--json'],
         { cwd: repo, env, encoding: 'utf-8' }
       )
     );
@@ -243,8 +243,8 @@ test('end-to-end Codex worker: exec -> auto-post -> resume -> direct xswarm post
     // Post a follow-up mention while Turn 1 is still sleeping inside SLOW_TURN.
     await new Promise((r) => setTimeout(r, 70));
     execFileSync(
-      process.execPath,
-      [XSWARM_BIN, 'post', '@slow follow-up while busy'],
+      XSWARM_BIN,
+      ['post', '@slow follow-up while busy'],
       { cwd: repo, env, encoding: 'utf-8' }
     );
     await waitUntil(() => {
@@ -256,7 +256,7 @@ test('end-to-end Codex worker: exec -> auto-post -> resume -> direct xswarm post
         roster?.members?.slow?.wake_mode === 'mentions'
       );
     });
-    execFileSync(process.execPath, [XSWARM_BIN, 'kill', 'slow'], { cwd: repo, env, encoding: 'utf-8' });
+    execFileSync(XSWARM_BIN, ['kill', 'slow'], { cwd: repo, env, encoding: 'utf-8' });
     assert.equal(existsSync(clonePath), false, 'isolated clone removed on kill');
   } finally {
     rmSync(root, { recursive: true, force: true });
