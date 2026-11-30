@@ -1,0 +1,26 @@
+{
+  "command": "node",
+  "args": ["main.mjs"],
+  "env": {
+    "SWARM_OVERVIEW": "false",
+    "SWARM_GRAPH_TAB": "true",
+    "SWARM_RAW_TAB": "true"
+  },
+  "restart_policy": "always",
+  "display_name": "Cross-Swarm",
+  "description": "Live view of the Cross-Swarm board, mixed Antigravity and Codex roster, and @mention graph for the current conversation.",
+  "has_web_ui": true,
+  "agent_permissions": {
+    "allows_user_interactions": false
+  },
+  "ui_config": {
+    "display_name": "Cross-Swarm",
+    "views": [
+      {
+        "path": "/",
+        "entrypoint": "SIDECAR_UI_ENTRYPOINT_AUX_PANE",
+        "title": "Cross-Swarm"
+      }
+    ]
+  }
+}

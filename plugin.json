@@ -1,0 +1,12 @@
+{
+  "name": "cross-swarm",
+  "displayName": "Cross-Swarm",
+  "version": "0.1.0",
+  "description": "Run agent swarms with both Antigravity and Codex workers collaborating on one shared board.",
+  "logo": "assets/logo.svg",
+  "suggestedPrompts": [
+    "Run a cross-swarm with a Codex worker implementing the changes in an isolated worktree and an Antigravity verifier checking the diff",
+    "Split this multi-file task across two Codex workers and an Antigravity verifier on a shared board",
+    "Investigate and fix these failing tests in parallel using Antigravity and Codex workers"
+  ]
+}

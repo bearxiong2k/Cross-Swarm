@@ -1,0 +1,12 @@
+{
+  "name": "cross-swarm",
+  "version": "0.1.0",
+  "description": "Agent swarm with native Antigravity and Codex CLI workers collaborating on one shared board.",
+  "type": "module",
+  "bin": {
+    "xswarm": "./bin/xswarm"
+  },
+  "scripts": {
+    "test": "node --test test/*.test.mjs"
+  }
+}

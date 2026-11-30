@@ -1,0 +1,6 @@
+{
+  "name": "cross_swarm_board",
+  "version": "0.1.0",
+  "type": "module",
+  "description": "Cross-Swarm board sidecar"
+}
