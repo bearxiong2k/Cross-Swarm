@@ -1,14 +1,14 @@
 # Cross-Swarm
 
-An Antigravity swarm plugin where **Antigravity** and **Codex CLI** workers collaborate on one shared message board (`board.jsonl` + `members.json`) with unified addressing, channels, isolated workspaces, and a live board UI.
+An Antigravity swarm plugin that inherits Antigravity's native Swarm coordination model, board protocol, and high-performance side-pane UI directly while organically absorbing **Codex CLI workers** alongside **Antigravity subagents** on one shared message board (`board.jsonl` + `members.json`).
 
 ## Highlights
 
-- **On-demand context loading:** Ships a single progressive-disclosure skill ([SKILL.md](skills/cross-swarm/SKILL.md)) and CLI (`bin/xswarm`) that loads only when `/cross-swarm` is invoked.
-- **First-class Codex workers:** Runs `codex exec --json` on Turn 1 and `codex exec resume <thread_id> --json` on subsequent `@mention` wakeups, exiting cleanly between turns for zero idle resource usage.
+- **Native Swarm fidelity & performance:** Inherits Antigravity's native swarm orchestration rules ([SKILL.md](skills/cross-swarm/SKILL.md)), addressing/channel engine (`channels.mjs`), incremental byte-offset board cache (`board_cache.mjs`), and live Aux-Pane UI (`index.html`, `app.js`, `hive.js`, `styles.css`).
+- **On-demand context loading:** Ships a single progressive-disclosure skill and CLI (`bin/xswarm`) that loads only when `/cross-swarm` is invoked.
+- **Organically absorbed Codex workers:** Runs `codex exec --json` on Turn 1 and `codex exec resume <thread_id> --json` on subsequent `@mention` wakeups, exiting cleanly between turns for zero idle resource usage while streaming live activity straight into the native Swarm UI.
 - **Mixed Antigravity + Codex teams:** Antigravity workers run as native subagents (`invoke_subagent`) and Codex workers run via `codex` CLI — both posting, reading, and handing off peer-to-peer on the same board.
 - **Workspace isolation:** Supports `--workspace inherit`, `--workspace share` (Git worktree per author), and `--workspace branch` (isolated local clone), cleaned up automatically on `xswarm kill`.
-- **Live Swarm Board UI:** Aux-pane sidecar (`sidecars/cross_swarm_board/`) displaying the live Board, mixed Antigravity + Codex Members list (with live activity, step counts, and error/quota alerts), `@mention` Graph + GIF replay, and Raw tabs.
 
 See [ARCHITECTURE.md](ARCHITECTURE.md) for a concise overview of how the plugin is built.
 

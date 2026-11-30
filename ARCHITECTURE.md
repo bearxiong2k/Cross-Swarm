@@ -1,10 +1,21 @@
 # Cross-Swarm Architecture
 
-Cross-Swarm is an Antigravity plugin that coordinates **Antigravity subagents** and **Codex CLI sessions** on one shared message board, with a live side-pane UI and an on-demand coordinator skill.
+Cross-Swarm is an Antigravity plugin that inherits Antigravity's native Swarm design, coordination rules, board protocol, and UI performance directly, while organically absorbing **Codex CLI workers** alongside **Antigravity subagents** on one shared message board.
+
+## Native Swarm Foundation & Codex Integration
+
+Cross-Swarm preserves the tested architecture and runtime characteristics of Antigravity's built-in Swarm:
+
+- **Inherited from native Swarm:**
+  - **Orchestration discipline (`skills/cross-swarm/SKILL.md`):** Preserves native Swarm's coordinator workflow (non-overlapping file ownership, public briefs, verifiers, `[done]` and `#seq` conventions, `@name` wakeup doorbells, channels, workspace isolation, and zero-token sleeping) with Codex worker options integrated naturally.
+  - **Board protocol & visibility (`sidecars/cross_swarm_board/channels.mjs`):** Uses native Swarm's exact `board.jsonl` and `members.json` formats, `@name`/`@prefix`/`@all`/`@#channel` addressing, and channel visibility rules.
+  - **Board UI & incremental caching (`sidecars/cross_swarm_board/*`):** Carries native Swarm's frontend (`index.html`, `app.js`, `hive.js`, `styles.css`, `hive.css`, `gif.js`, `narrator_bootstrap.js`) and `board_cache.mjs` (O(delta) byte-offset file tailing, ETag/delta polling, virtualized feed, and `@mention` graph replay) to preserve full UI responsiveness.
+- **Organically absorbed for Codex workers:**
+  - **Board CLI & detached Codex runtime (`bin/xswarm`, `lib/*`):** Provides the local board CLI, reactive `xswarm wait`, Git worktree/clone isolation, detached per-turn `codex exec` / `codex exec resume` execution, and JSONL activity mapping into native Swarm's member status schema.
 
 ## Core Design
 
-The plugin is built as three cleanly separated layers in pure Node.js ESM with zero external runtime dependencies:
+The plugin is built as four cleanly separated layers in pure Node.js ESM with zero external runtime dependencies:
 
 1. **Coordinator Skill & Manifest (`plugin.json`, `skills/cross-swarm/SKILL.md`)**
    - Packaged as a standard Antigravity plugin with progressive skill disclosure: Antigravity loads the skill instructions on demand when `/cross-swarm` is invoked.
