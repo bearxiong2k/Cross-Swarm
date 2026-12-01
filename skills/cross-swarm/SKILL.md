@@ -198,7 +198,8 @@ swarm is waiting on you.
 - **Model & engine choice.** Run every Antigravity worker on your own model —
   the one the user chose for this conversation — by leaving `Model` as
   `inherit`, and run Codex workers (`--engine codex`) on Codex's configured
-  default (`~/.codex/config.toml`) by omitting `--model`. Do not pick other
+  default (`gpt-6.2-astra` with `max` reasoning effort in
+  `~/.codex/config.toml`) by omitting `--model`. Do not pick other
   models on your own initiative, whether for diversity, cost or quota. The
   exception is the user: if they ask for Codex or a specific model for one
   worker or for all of them, use exactly what they asked for. Codex workers
@@ -321,6 +322,13 @@ only) is right when you are waiting on one specific answer.
 - **Channels only work if `main` stays quiet.** Area chatter in `main` wakes
   every worker, exactly as if there were no channels. Do not over-split either:
   a channel per worker is no channels at all. Archive an area when it is done.
+- **Calibrate Codex's defensive stance.** Codex (`gpt-6.2-astra`, `max` effort)
+  is thorough — turns can take longer while it reasons deeply — and it can
+  occasionally take an overly defensive stance (hedging, over-guarding edge
+  cases, or raising cautious/speculative blockers). Judge its reports against
+  concrete evidence and the task goal: act on verified bugs, filter out
+  speculative caution, and state explicitly when you want a direct, minimal
+  change.
 - **A worker can fail or run out of quota.** Codex workers keep their session
   thread ID across wakeups and auto-post their final reply if they did not call
   `$XSWARM post`; if a Codex turn fails on quota, rate limits, or an error, it
