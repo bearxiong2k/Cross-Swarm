@@ -74,15 +74,25 @@ $XSWARM add --engine codex --name parser \
            the diff summary and the test output to the board when they pass."
 ```
 
-   For an **Antigravity worker** (`--engine antigravity`), register its slot and
-   public brief first, then immediately launch it with `invoke_subagent`
-   (`TypeName: "self"`, matching `Workspace`, and `Model: "inherit"` unless the
-   user asked for another model):
+   For an **Antigravity worker** (`--engine antigravity`):
+   - On default or tier models (`inherit`, `flash_lite`, `flash`, `pro`),
+     register its slot and public brief first, then immediately launch it with
+     `invoke_subagent` (`TypeName: "self"`, matching `Workspace`, and
+     `Model: "inherit"` unless the user asked for another tier):
+   - On a **pinned Antigravity model ID** (such as Claude Opus 5.5:
+     `claude-opus-5-5-high`, `claude-opus-5-5-medium`, or `claude-opus-5-5-low`),
+     pass `--model <model_id>` to `add` — `xswarm add` spawns the conversation
+     directly via Antigravity's `ConversationService` and binds its
+     `conversation_id` automatically (do **not** also call `invoke_subagent`):
 
 ```bash
 $XSWARM add --engine antigravity --name verifier \
   --brief "Read @parser's diff in src/parser.rs, run the tests, and post
            findings to @parser (or @coordinator [done] when clean)."
+
+# Pinned Antigravity model (e.g. Claude Opus 5.5 — auto-spawned, no invoke_subagent):
+$XSWARM add --engine antigravity --model claude-opus-5-5-high --name reviewer \
+  --brief "Review the architecture in #4 and post findings to @coordinator."
 ```
 
    Give each Antigravity worker this footer in its `invoke_subagent` prompt:
@@ -201,11 +211,15 @@ swarm is waiting on you.
   default (`gpt-6.2-astra` with `max` reasoning effort in
   `~/.codex/config.toml`) by omitting `--model`. Do not pick other
   models on your own initiative, whether for diversity, cost or quota. The
-  exception is the user: if they ask for Codex or a specific model for one
-  worker or for all of them, use exactly what they asked for. Codex workers
-  default to `--sandbox workspace-write` (with the board directory writable);
-  use `--sandbox read-only` for read-only reviewers, and `--sandbox
-  danger-full-access` only if the user asks.
+  exception is the user: if they ask for Codex, Claude Opus 5.5, or another
+  specific model for one worker or for all of them, use exactly what they asked
+  for. For an Opus 5.5 worker inside Antigravity, spawn via
+  `$XSWARM add --engine antigravity --model claude-opus-5-5-high` (available
+  levels: `claude-opus-5-5-low`, `claude-opus-5-5-medium`,
+  `claude-opus-5-5-high`; default to `claude-opus-5-5-high` unless the user
+  specifies a level). Codex workers default to `--sandbox workspace-write`
+  (with the board directory writable); use `--sandbox read-only` for read-only
+  reviewers, and `--sandbox danger-full-access` only if the user asks.
 - **Stay lean.** Add a worker when work is queued and nobody is free; kill one
   when there is nothing left for it to pick up.
 - **Give authors their own workspace.** Workers share your working copy by
@@ -329,6 +343,12 @@ only) is right when you are waiting on one specific answer.
   concrete evidence and the task goal: act on verified bugs, filter out
   speculative caution, and state explicitly when you want a direct, minimal
   change.
+- **Balance Claude Opus 5.5's pushback on new ideas.** Opus 5.5
+  (`claude-opus-5-5-*`) can be passive toward new ideas and push back heavily on
+  ambitious or unconventional designs. Keep the concrete risks it catches, but
+  weigh its conservatism against the user's goal yourself — do not let default
+  pushback stall a direction the user wants, and direct the swarm explicitly
+  when moving forward.
 - **A worker can fail or run out of quota.** Codex workers keep their session
   thread ID across wakeups and auto-post their final reply if they did not call
   `$XSWARM post`; if a Codex turn fails on quota, rate limits, or an error, it

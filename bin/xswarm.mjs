@@ -10,8 +10,14 @@ import {
   killMembers,
   postMessage,
   readBoard,
+  removeMembers,
   setTitle,
+  updateMemberFields,
 } from '../lib/board.mjs';
+import {
+  isPinnedAntigravityModel,
+  spawnAntigravityConversation,
+} from '../lib/antigravity_runner.mjs';
 import { wakeCodexWorkers } from '../lib/codex_runner.mjs';
 import {
   OPEN_BOARD_PILL,
@@ -225,6 +231,7 @@ async function main() {
     const sandbox = flags.sandbox || 'workspace-write';
     const codexConfig = multi.config || [];
     const repoRoot = flags.repo || findGitRoot(process.cwd()) || process.cwd();
+    const pinnedAgy = engine === 'antigravity' && isPinnedAntigravityModel(flags.model);
 
     const res = addMembers(ctx.swarmDir, {
       swarmId: ctx.swarmId,
@@ -239,6 +246,7 @@ async function main() {
       n,
       workspaceMode,
       workspaceResolver: (opts) => createCodexWorkspace({ ...opts, appData: ctx.appData }),
+      createManagedWorkspace: engine === 'codex' || pinnedAgy,
       sandbox,
       channels,
       codexConfig,
@@ -249,10 +257,54 @@ async function main() {
       wakeCodexWorkers(ctx.swarmDir, ctx.swarmId, names, ctx.appData);
     }
 
+    if (pinnedAgy) {
+      const unlaunched = [...res.added];
+      try {
+        for (const a of res.added) {
+          const spawned = await spawnAntigravityConversation({
+            swarmId: res.swarm_id,
+            name: a.name,
+            model: flags.model,
+            brief: a.brief,
+            briefSeq: a.brief_seq,
+            workspace: a.workspace,
+            workspaceMode: a.workspace_mode,
+            branch: a.branch,
+            channels: a.channels,
+          });
+          updateMemberFields(ctx.swarmDir, a.name, {
+            conversation_id: spawned.conversation_id,
+            spawn_via: 'conversation_api',
+          });
+          a.conversation_id = spawned.conversation_id;
+          a.spawn_via = 'conversation_api';
+          unlaunched.shift();
+        }
+      } catch (err) {
+        if (unlaunched.length > 0) {
+          removeMembers(ctx.swarmDir, unlaunched.map((u) => u.name));
+          for (const u of unlaunched) {
+            if (u.managed_workspace) {
+              removeCodexWorkspace({
+                repoRoot,
+                workspace: u.workspace,
+                workspaceMode: u.workspace_mode,
+                appData: ctx.appData,
+              });
+            }
+          }
+        }
+        throw err;
+      }
+    }
+
     if (flags.json) return printJson(res);
     for (const a of res.added) {
+      const convNote = a.conversation_id
+        ? `, conv=${a.conversation_id} (spawned via ConversationService; do not call invoke_subagent)`
+        : '';
       console.log(
-        `Added @${a.name} (${a.engine}, model=${a.model}, workspace=${a.workspace_mode}:${a.workspace}${a.branch ? `, branch=${a.branch}` : ''}, brief=#${a.brief_seq})`
+        `Added @${a.name} (${a.engine}, model=${a.model}, workspace=${a.workspace_mode}:${a.workspace}${a.branch ? `, branch=${a.branch}` : ''}, brief=#${a.brief_seq}${convNote})`
       );
     }
     console.log(`swarm_id: ${res.swarm_id}`);
@@ -393,10 +445,22 @@ async function main() {
     if (flags.json) return printJson({ swarm_id: ctx.swarmId, ...res });
     const postNote = res.message ? ` (posted #${res.message.seq})` : '';
     console.log(`Swarm closed${postNote}; head=#${res.head}`);
-    const agyConvs = res.antigravityWorkers.filter((w) => w.conversation_id);
-    if (agyConvs.length) {
+    const subagentConvs = res.antigravityWorkers.filter(
+      (w) => w.conversation_id && w.spawn_via !== 'conversation_api'
+    );
+    if (subagentConvs.length) {
       console.log(
-        `Antigravity subagents (kill via manage_subagents if still active): ${agyConvs
+        `Antigravity subagents (kill via manage_subagents if still active): ${subagentConvs
+          .map((w) => `@${w.name}=${w.conversation_id}`)
+          .join(', ')}`
+      );
+    }
+    const convApiConvs = res.antigravityWorkers.filter(
+      (w) => w.conversation_id && w.spawn_via === 'conversation_api'
+    );
+    if (convApiConvs.length) {
+      console.log(
+        `Pinned-model Antigravity workers (exit on reason=closed): ${convApiConvs
           .map((w) => `@${w.name}=${w.conversation_id}`)
           .join(', ')}`
       );
@@ -415,7 +479,7 @@ async function main() {
         killPidGroup(m.codex_pid);
       }
       let workspaceRemoved = false;
-      if (m.engine === 'codex' && !flags['keep-workspace']) {
+      if ((m.engine === 'codex' || m.managed_workspace) && !flags['keep-workspace']) {
         workspaceRemoved = removeCodexWorkspace({
           repoRoot: res.repo_root,
           workspace: m.workspace,
@@ -426,16 +490,19 @@ async function main() {
       results.push({
         name: m.name,
         engine: m.engine,
+        spawn_via: m.spawn_via || (m.engine === 'antigravity' ? 'subagent' : ''),
         conversation_id: m.conversation_id || '',
         workspace_removed: workspaceRemoved,
       });
     }
     if (flags.json) return printJson({ killed: results });
     for (const r of results) {
-      const extra = [
-        r.workspace_removed ? 'workspace deleted' : '',
-        r.conversation_id ? `conv=${r.conversation_id} (also kill subagent if running)` : '',
-      ].filter(Boolean).join('; ');
+      const convHint = r.conversation_id
+        ? r.spawn_via === 'conversation_api'
+          ? `conv=${r.conversation_id} (exits on reason=killed)`
+          : `conv=${r.conversation_id} (also kill subagent if running)`
+        : '';
+      const extra = [r.workspace_removed ? 'workspace deleted' : '', convHint].filter(Boolean).join('; ');
       console.log(`Killed @${r.name} (${r.engine})${extra ? ` — ${extra}` : ''}`);
     }
     return;
