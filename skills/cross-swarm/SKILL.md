@@ -355,6 +355,10 @@ only) is right when you are waiting on one specific answer.
   posts `@coordinator [error] ...` and stays `waiting` until a new post
   mentions it or you replace it. Nothing restarts on its own after quota runs
   out.
+- **Multiple rounds in one conversation.** After `$XSWARM close`, starting a
+  new swarm with `$XSWARM title` or `$XSWARM add` (without `--swarm`)
+  automatically opens a fresh round (`<conv>-r2`, `<conv>-r3`, …); CLI commands
+  and the board UI automatically follow the newest active round.
 - **Close cleanly when you are done.** Unlike Codex workers (which exit
   between turns with zero idle processes), Antigravity workers sleep by holding
   an open background `$XSWARM wait` command. Before reporting the finished job

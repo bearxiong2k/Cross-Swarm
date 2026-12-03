@@ -109,6 +109,11 @@ if (prompt.includes('HANDOFF_TO_REVIEWER')) {
   process.exit(0);
 }
 
+if (prompt.includes('SILENT_EMPTY_EXIT')) {
+  console.log(JSON.stringify({ type: 'turn.completed' }));
+  process.exit(0);
+}
+
 const reply = isResume
   ? '[done] resumed turn ok for ' + agent
   : '[done] initial turn ok for ' + agent;
@@ -428,6 +433,50 @@ test('summarizeCodexTranscript folds large (>256 KB, >1200 lines) logs increment
     assert.equal(reset.summary.steps, 0);
     assert.equal(reset.summary.threadId, 'tid-reset');
     assert.equal(reset.summary.last.type, 'ERROR_MESSAGE');
+
+    // Mid-turn agent_message updates live activity while inTurn is true.
+    const midTurn = summarizeCodexLines(
+      [
+        JSON.stringify({ type: 'turn.started' }),
+        JSON.stringify({ type: 'item.completed', item: { id: 'c1', type: 'command_execution', command: 'rg foo', exit_code: 0 } }),
+        JSON.stringify({ type: 'item.completed', item: { id: 'm1', type: 'agent_message', text: 'Synthesizing final audit findings' } }),
+      ],
+      3,
+      5000
+    );
+    assert.equal(midTurn.idle, false);
+    assert.equal(midTurn.activity, 'Synthesizing final audit findings');
+    assert.equal(midTurn.activityKind, 'thinking');
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('codex_runner posts error to coordinator if Codex exits 0 with empty reply and no direct post', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'xswarm-codex-empty-'));
+  const repo = initTempGitRepo(root);
+  const mockCodex = createMockCodex(root);
+  const dataDir = join(root, 'swarms');
+  const swarmId = 'cdcdcdcd-cdcd-cdcd-cdcd-cdcdcdcdcdcd';
+  const swarmDir = join(dataDir, swarmId);
+  const env = {
+    ...process.env,
+    ANTIGRAVITY_CONVERSATION_ID: swarmId,
+    XSWARM_APP_DATA_DIR: root,
+    XSWARM_DATA_DIR: dataDir,
+    XSWARM_CODEX_BIN: mockCodex,
+  };
+  try {
+    execFileSync(
+      XSWARM_BIN,
+      ['add', '--engine', 'codex', '--name', 'ghost', '--brief', 'SILENT_EMPTY_EXIT'],
+      { cwd: repo, env, encoding: 'utf-8' }
+    );
+    await waitUntil(() =>
+      readMessages(swarmDir).some(
+        (m) => m.agent === 'ghost' && m.text.includes('[error]') && m.text.includes('without posting a reply')
+      )
+    );
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

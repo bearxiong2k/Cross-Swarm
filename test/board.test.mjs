@@ -399,3 +399,83 @@ test('readBoard succeeds on read-only swarm directory and isolates channel/seq/l
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+test('multi-round CLI auto-creates -r2 after close and coordinator wait exits on closed or dead Codex worker', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'xswarm-multiround-test-'));
+  const dataDir = join(root, 'swarms');
+  const coordConv = '12121212-1212-1212-1212-121212121212';
+  const env = {
+    ...process.env,
+    ANTIGRAVITY_CONVERSATION_ID: coordConv,
+    XSWARM_APP_DATA_DIR: root,
+    XSWARM_DATA_DIR: dataDir,
+  };
+  try {
+    // Round 1: create, add worker, close.
+    execFileSync(XSWARM_BIN, ['title', 'Round 1'], { env, encoding: 'utf-8' });
+    const r1Add = JSON.parse(
+      execFileSync(
+        XSWARM_BIN,
+        ['add', '--engine', 'antigravity', '--name', 'critic', '--brief', 'R1 brief', '--json'],
+        { env, encoding: 'utf-8' }
+      )
+    );
+    assert.equal(r1Add.swarm_id, coordConv);
+    execFileSync(XSWARM_BIN, ['close', 'Round 1 done'], { env, encoding: 'utf-8' });
+
+    // Coordinator waiting on an already-closed swarm exits immediately with reason=closed (never stalls).
+    const closedWait = await waitForBoard(join(dataDir, coordConv), {
+      agent: 'coordinator',
+      since: 2,
+      mentionsOnly: false,
+      timeoutMs: 3000,
+    });
+    assert.equal(closedWait.reason, 'closed');
+
+    // Round 2: starting with `title` (no --swarm) automatically creates `<conv>-r2`!
+    execFileSync(XSWARM_BIN, ['title', 'Round 2'], { env, encoding: 'utf-8' });
+    const r2Add = JSON.parse(
+      execFileSync(
+        XSWARM_BIN,
+        ['add', '--engine', 'antigravity', '--name', 'critic', '--brief', 'R2 brief', '--json'],
+        { env, encoding: 'utf-8' }
+      )
+    );
+    assert.equal(r2Add.swarm_id, `${coordConv}-r2`, 'reusing worker name in fresh Round 2 succeeds');
+
+    // Status without --swarm automatically resolves to open Round 2, not closed Round 1.
+    const r2Status = JSON.parse(execFileSync(XSWARM_BIN, ['status', '--json'], { env, encoding: 'utf-8' }));
+    assert.equal(r2Status.swarm_id, `${coordConv}-r2`);
+    assert.equal(r2Status.title, 'Round 2');
+
+    // Simulate a crashed Codex worker (dead PID recorded in members.json): coordinator wait wakes with worker_died.
+    const r2Dir = join(dataDir, `${coordConv}-r2`);
+    addMembers(r2Dir, {
+      swarmId: `${coordConv}-r2`,
+      repoRoot: root,
+      name: 'codex-crash',
+      engine: 'codex',
+      brief: 'Will crash',
+    });
+    updateMemberFields(r2Dir, 'codex-crash', (m) => {
+      m.codex_pid = 99999999;
+      m.wake_mode = 'working';
+    });
+    const deadWait = await waitForBoard(r2Dir, {
+      agent: 'coordinator',
+      since: 2,
+      mentionsOnly: false,
+      timeoutMs: 3000,
+    });
+    assert.equal(deadWait.reason, 'worker_died');
+    assert.deepEqual(deadWait.dead_workers, ['codex-crash']);
+
+    // After Round 2 closes, `status` without --swarm resolves to newest round (Round 2), not Round 1.
+    execFileSync(XSWARM_BIN, ['close', 'Round 2 done'], { env, encoding: 'utf-8' });
+    const afterCloseStatus = JSON.parse(execFileSync(XSWARM_BIN, ['status', '--json'], { env, encoding: 'utf-8' }));
+    assert.equal(afterCloseStatus.swarm_id, `${coordConv}-r2`);
+    assert.equal(afterCloseStatus.closed, true);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});

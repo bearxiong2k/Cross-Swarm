@@ -4,7 +4,7 @@ import { spawn } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { addMembers, initSwarm, joinMember, postMessage } from '../lib/board.mjs';
+import { addMembers, closeSwarm, initSwarm, joinMember, postMessage } from '../lib/board.mjs';
 import { PLUGIN_ROOT } from '../lib/paths.mjs';
 import {
   handleMessagesRequest,
@@ -191,6 +191,45 @@ test('sidecar serves swarm board UI over real sidecar_sdk HTTP server', async (t
     assert.equal(jsRes.status, 200);
   } finally {
     child.kill('SIGTERM');
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('sidecar resolves active Round 2 over closed Round 1 and shows newest round after both close', () => {
+  const root = mkdtempSync(join(tmpdir(), 'xswarm-sidecar-multiround-'));
+  const dataDir = join(root, 'sidecar_data', 'cross-swarm', 'cross_swarm_board', 'data', 'swarms');
+  const conv = 'abababab-abab-abab-abab-abababababab';
+  const r1Dir = join(dataDir, conv);
+  const r2Dir = join(dataDir, `${conv}-r2`);
+
+  const prevApp = process.env.XSWARM_APP_DATA_DIR;
+  const prevData = process.env.XSWARM_DATA_DIR;
+  process.env.XSWARM_APP_DATA_DIR = root;
+  process.env.XSWARM_DATA_DIR = dataDir;
+
+  try {
+    initSwarm(r1Dir, { swarmId: conv, coordinatorConvId: conv, title: 'Round 1 Swarm', repoRoot: root });
+    closeSwarm(r1Dir, { agent: 'coordinator', summary: 'R1 complete' });
+    const s1 = handleSwarmRequest({ conversationId: conv, omitRaw: '1' });
+    assert.equal(s1.swarm, conv);
+    assert.equal(s1.title, 'Round 1 Swarm');
+
+    // Create Round 2 for the same coordinator conversation — sidecar must switch immediately to Round 2!
+    initSwarm(r2Dir, { swarmId: `${conv}-r2`, coordinatorConvId: conv, title: 'Round 2 Swarm', repoRoot: root });
+    const s2 = handleSwarmRequest({ conversationId: conv, omitRaw: '1' });
+    assert.equal(s2.swarm, `${conv}-r2`);
+    assert.equal(s2.title, 'Round 2 Swarm');
+
+    // Even after Round 2 closes, sidecar stays on the newest round (Round 2) rather than reverting to Round 1.
+    closeSwarm(r2Dir, { agent: 'coordinator', summary: 'R2 complete' });
+    const s2Closed = handleSwarmRequest({ conversationId: conv, omitRaw: '1' });
+    assert.equal(s2Closed.swarm, `${conv}-r2`);
+    assert.equal(s2Closed.title, 'Round 2 Swarm');
+  } finally {
+    if (prevApp === undefined) delete process.env.XSWARM_APP_DATA_DIR;
+    else process.env.XSWARM_APP_DATA_DIR = prevApp;
+    if (prevData === undefined) delete process.env.XSWARM_DATA_DIR;
+    else process.env.XSWARM_DATA_DIR = prevData;
     rmSync(root, { recursive: true, force: true });
   }
 });

@@ -402,7 +402,9 @@ async function main() {
         ? ' — swarm is complete; do NOT call xswarm wait again.'
         : res.reason === 'killed'
           ? ' — you have been removed from the swarm; do NOT call xswarm wait again.'
-          : '';
+          : res.reason === 'worker_died'
+            ? ` — Codex worker process died unexpectedly (${(res.dead_workers || []).map((n) => `@${n}`).join(', ')}); check status and re-mention or replace.`
+            : '';
     console.log(`Wake reason: ${res.reason} (head=#${res.head})${hint}`);
     if (res.messages.length) {
       console.log('');

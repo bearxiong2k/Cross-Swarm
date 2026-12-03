@@ -35,10 +35,12 @@ import {
 } from './board_cache.mjs';
 import { summarizeCodexTranscript } from '../../lib/codex_events.mjs';
 import {
+  compareSwarmCandidates,
   getAppDataDir,
   getSwarmsRoot,
   isProcessAlive,
   isSafeId,
+  swarmSortTimestamp,
 } from '../../lib/paths.mjs';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -121,6 +123,9 @@ function parseRoster(text) {
     if (!r || typeof r !== 'object') return null;
     return {
       title: r.title || '',
+      closed: Boolean(r.closed),
+      created_at: typeof r.created_at === 'string' ? r.created_at : '',
+      closed_at: typeof r.closed_at === 'string' ? r.closed_at : '',
       members: r.members && typeof r.members === 'object' ? r.members : {},
     };
   } catch {
@@ -158,11 +163,18 @@ function convTitle(conv) {
 // Swarm discovery under Cross-Swarm's own data root.
 // ---------------------------------------------------------------------------
 
-let swarmScan = { builtAt: 0, list: [] };
+let swarmScan = { builtAt: 0, root: '', rootMtime: -1, list: [] };
 function listSwarms(appData) {
   const now = Date.now();
-  if (now - swarmScan.builtAt < ROSTER_SCAN_TTL_MS) return swarmScan.list;
   const root = getSwarmsRoot(appData);
+  const rootMtime = statOf(root).mtime;
+  if (
+    swarmScan.root === root &&
+    swarmScan.rootMtime === rootMtime &&
+    now - swarmScan.builtAt < ROSTER_SCAN_TTL_MS
+  ) {
+    return swarmScan.list;
+  }
   const list = [];
   for (const id of safeReaddir(root)) {
     if (!isSafeId(id)) continue;
@@ -171,13 +183,15 @@ function listSwarms(appData) {
       list.push({ id, dir });
     }
   }
-  swarmScan = { builtAt: now, list };
+  swarmScan = { builtAt: now, root, rootMtime, list };
   return list;
 }
 
-function rosterAt(dir) {
-  const { text } = readCached(join(dir, 'members.json'));
-  return text == null ? null : parseRoster(text);
+function rosterInfoAt(dir) {
+  const f = readCached(join(dir, 'members.json'));
+  if (f.text == null) return null;
+  const roster = parseRoster(f.text);
+  return roster ? { roster, mtime: f.mtime } : null;
 }
 
 const memberNamed = (roster, conv) =>
@@ -186,17 +200,30 @@ const memberNamed = (roster, conv) =>
 function resolveSwarm(conv) {
   const appData = getAppDataDir();
   if (!conv || !isSafeId(conv)) return { appData, swarm: null, dir: null, member: null };
-  const root = getSwarmsRoot(appData);
-  const ownDir = join(root, conv);
-  if (existsSync(join(ownDir, 'members.json'))) {
-    const roster = rosterAt(ownDir);
-    return { appData, swarm: conv, dir: ownDir, member: memberNamed(roster, conv) || 'coordinator' };
-  }
+  const candidates = [];
   for (const { id, dir } of listSwarms(appData)) {
-    const member = memberNamed(rosterAt(dir), conv);
-    if (member) return { appData, swarm: id, dir, member };
+    const info = rosterInfoAt(dir);
+    if (!info) continue;
+    const { roster, mtime } = info;
+    let member = memberNamed(roster, conv);
+    if (!member && id === conv) member = 'coordinator';
+    if (!member) continue;
+    const createdMs = roster.created_at && Number.isFinite(Date.parse(roster.created_at))
+      ? Date.parse(roster.created_at)
+      : mtime;
+    candidates.push({
+      swarmId: id,
+      dir,
+      member,
+      closed: Boolean(roster.closed),
+      createdMs,
+      activityMs: swarmSortTimestamp(roster, mtime),
+    });
   }
-  return { appData, swarm: null, dir: null, member: null };
+  if (!candidates.length) return { appData, swarm: null, dir: null, member: null };
+  candidates.sort((a, b) => compareSwarmCandidates(a, b, conv));
+  const best = candidates[0];
+  return { appData, swarm: best.swarmId, dir: best.dir, member: best.member };
 }
 
 // ---------------------------------------------------------------------------
